@@ -1,8 +1,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { devtools } from "zustand/middleware";
-import { nanoid } from "nanoid";
 import type { UIMessage } from "ai";
+import { useState, useEffect } from "react";
 
 /**
  * Chat thread interface for managing individual conversations
@@ -90,18 +90,18 @@ export interface AppState {
   resetState: () => void;
 
   // Chat actions
-  createThread: (title?: string, model?: string) => ChatThread;
-  getThread: (threadId: string) => ChatThread | undefined;
+  createThread: (title?: string, model?: string) => Promise<ChatThread>;
+  getThread: (threadId: string) => Promise<ChatThread | undefined>;
   updateThread: (
     threadId: string,
     updates: Partial<Omit<ChatThread, "id">>,
-  ) => void;
-  deleteThread: (threadId: string) => void;
+  ) => Promise<void>;
+  deleteThread: (threadId: string) => Promise<void>;
   setCurrentThread: (threadId: string) => void;
-  updateThreadMessages: (threadId: string, messages: UIMessage[]) => void;
-  getThreadMessages: (threadId: string) => UIMessage[];
-  getAllThreads: () => ChatThread[];
-  clearAllThreads: () => void;
+  updateThreadMessages: (threadId: string, messages: UIMessage[]) => Promise<void>;
+  getThreadMessages: (threadId: string) => Promise<UIMessage[]>;
+  getAllThreads: () => Promise<ChatThread[]>;
+  clearAllThreads: () => Promise<void>;
 }
 
 /**
@@ -284,98 +284,117 @@ export const useAppStore = create<AppState>()(
         },
 
         // Chat actions
-        createThread: (title?: string, model?: string) => {
-          const threadId = nanoid();
-          const now = Date.now();
+        createThread: async (title?: string, model?: string) => {
+          const response = await fetch('/api/chat/threads', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title, model }),
+          });
 
-          const systemMessage: UIMessage = {
-            id: nanoid(),
-            role: "system",
-            content: "You are a helpful assistant. You have access to tools.",
-            parts: [
-              {
-                type: "text",
-                text: "You are a helpful assistant. You have access to tools.",
-              },
-            ],
-          };
+          if (!response.ok) {
+            throw new Error('Failed to create thread');
+          }
 
-          const newThread: ChatThread = {
-            id: threadId,
-            title: title || "New Chat",
-            createdAt: now,
-            updatedAt: now,
-            messages: [systemMessage],
-            model: model || "gpt-4o", // Default to GPT-4o instead of Claude
-          };
-
+          const thread = await response.json();
           set(
             (state) => ({
               chat: {
                 ...state.chat,
                 threads: {
                   ...state.chat.threads,
-                  [threadId]: newThread,
+                  [thread.id]: thread,
                 },
-                currentThreadId: threadId,
+                currentThreadId: thread.id,
               },
             }),
             false,
-            "chat/createThread",
+            'createThread',
           );
-
-          return newThread;
+          return thread;
         },
 
-        getThread: (threadId: string) => {
-          return get().chat.threads[threadId];
-        },
+        getThread: async (threadId: string) => {
+          // First check the local store
+          const localThread = get().chat.threads[threadId];
+          if (localThread) {
+            return localThread;
+          }
 
-        updateThread: (
-          threadId: string,
-          updates: Partial<Omit<ChatThread, "id">>,
-        ) => {
-          const currentThread = get().chat.threads[threadId];
-          if (!currentThread) return;
+          // If not in local store, fetch from API
+          const response = await fetch(`/api/chat/threads/${threadId}`);
+          if (!response.ok) {
+            if (response.status === 404) {
+              return undefined;
+            }
+            throw new Error('Failed to fetch thread');
+          }
 
+          const thread = await response.json();
+          // Update local store
           set(
             (state) => ({
               chat: {
                 ...state.chat,
                 threads: {
                   ...state.chat.threads,
-                  [threadId]: {
-                    ...currentThread,
-                    ...updates,
-                    updatedAt: Date.now(),
-                  },
+                  [thread.id]: thread,
                 },
               },
             }),
             false,
-            "chat/updateThread",
+            'getThread',
+          );
+          return thread;
+        },
+
+        updateThread: async (threadId: string, updates: Partial<Omit<ChatThread, "id">>) => {
+          const response = await fetch(`/api/chat/threads/${threadId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(updates),
+          });
+
+          if (!response.ok) {
+            throw new Error('Failed to update thread');
+          }
+
+          const updatedThread = await response.json();
+          set(
+            (state) => ({
+              chat: {
+                ...state.chat,
+                threads: {
+                  ...state.chat.threads,
+                  [threadId]: updatedThread,
+                },
+              },
+            }),
+            false,
+            'updateThread',
           );
         },
 
-        deleteThread: (threadId: string) => {
-          set(
-            (state) => {
-              const newThreads = { ...state.chat.threads };
-              delete newThreads[threadId];
+        deleteThread: async (threadId: string) => {
+          const response = await fetch(`/api/chat/threads/${threadId}`, {
+            method: 'DELETE',
+          });
 
-              return {
-                chat: {
-                  ...state.chat,
-                  threads: newThreads,
-                  currentThreadId:
-                    state.chat.currentThreadId === threadId
-                      ? undefined
-                      : state.chat.currentThreadId,
-                },
-              };
-            },
+          if (!response.ok) {
+            throw new Error('Failed to delete thread');
+          }
+
+          set(
+            (state) => ({
+              chat: {
+                ...state.chat,
+                threads: Object.fromEntries(
+                  Object.entries(state.chat.threads).filter(([id]) => id !== threadId)
+                ),
+                currentThreadId: state.chat.currentThreadId === threadId ? undefined : state.chat.currentThreadId,
+              },
+            }),
             false,
-            "chat/deleteThread",
+            'deleteThread',
           );
         },
 
@@ -388,13 +407,20 @@ export const useAppStore = create<AppState>()(
               },
             }),
             false,
-            "chat/setCurrentThread",
+            'setCurrentThread',
           );
         },
 
-        updateThreadMessages: (threadId: string, messages: UIMessage[]) => {
-          const currentThread = get().chat.threads[threadId];
-          if (!currentThread) return;
+        updateThreadMessages: async (threadId: string, messages: UIMessage[]) => {
+          const response = await fetch(`/api/chat/threads/${threadId}/messages`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ messages }),
+          });
+
+          if (!response.ok) {
+            throw new Error('Failed to update thread messages');
+          }
 
           set(
             (state) => ({
@@ -403,7 +429,7 @@ export const useAppStore = create<AppState>()(
                 threads: {
                   ...state.chat.threads,
                   [threadId]: {
-                    ...currentThread,
+                    ...state.chat.threads[threadId],
                     messages,
                     updatedAt: Date.now(),
                   },
@@ -411,33 +437,85 @@ export const useAppStore = create<AppState>()(
               },
             }),
             false,
-            "chat/updateThreadMessages",
+            'updateThreadMessages',
           );
         },
 
-        getThreadMessages: (threadId: string) => {
-          const thread = get().chat.threads[threadId];
-          return thread?.messages || [];
-        },
+        getThreadMessages: async (threadId: string) => {
+          // First check the local store
+          const localThread = get().chat.threads[threadId];
+          if (localThread?.messages) {
+            return localThread.messages;
+          }
 
-        getAllThreads: () => {
-          const threads = get().chat.threads;
-          return Object.values(threads).sort(
-            (a, b) => b.updatedAt - a.updatedAt,
-          );
-        },
+          // If not in local store, fetch from API
+          const response = await fetch(`/api/chat/threads/${threadId}/messages`);
+          if (!response.ok) {
+            throw new Error('Failed to fetch thread messages');
+          }
 
-        clearAllThreads: () => {
+          const { messages } = await response.json();
+          // Update local store
           set(
             (state) => ({
               chat: {
                 ...state.chat,
+                threads: {
+                  ...state.chat.threads,
+                  [threadId]: {
+                    ...state.chat.threads[threadId],
+                    messages,
+                  },
+                },
+              },
+            }),
+            false,
+            'getThreadMessages',
+          );
+          return messages;
+        },
+
+        getAllThreads: async () => {
+          const response = await fetch('/api/chat/threads');
+          if (!response.ok) {
+            throw new Error('Failed to fetch threads');
+          }
+
+          const threads = await response.json();
+          set(
+            (state) => ({
+              chat: {
+                ...state.chat,
+                threads: threads.reduce((acc: Record<string, ChatThread>, thread: ChatThread) => {
+                  acc[thread.id] = thread;
+                  return acc;
+                }, {}),
+              },
+            }),
+            false,
+            'getAllThreads',
+          );
+          return Object.values(threads);
+        },
+
+        clearAllThreads: async () => {
+          const response = await fetch('/api/chat/threads', {
+            method: 'DELETE',
+          });
+
+          if (!response.ok) {
+            throw new Error('Failed to clear threads');
+          }
+
+          set(
+            (state) => ({
+              chat: {
                 threads: {},
                 currentThreadId: undefined,
               },
             }),
             false,
-            "chat/clearAllThreads",
+            'clearAllThreads',
           );
         },
       }),
@@ -591,11 +669,30 @@ export const useThread = (threadId?: string) => {
 };
 
 /**
- * Hook to get all threads sorted by updatedAt
+ * Hook to get all threads with loading state
  */
 export const useThreads = () => {
-  const threads = useAppStore((state) => state.chat.threads);
-  return Object.values(threads).sort((a, b) => b.updatedAt - a.updatedAt);
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const getAllThreads = useAppStore((state) => state.getAllThreads);
+
+  useEffect(() => {
+    const loadThreads = async () => {
+      try {
+        setIsLoading(true);
+        const threads = await getAllThreads();
+        setThreads(threads);
+      } catch (error) {
+        console.error('Error loading threads:', error);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    loadThreads();
+  }, [getAllThreads]);
+
+  return { threads, isLoading };
 };
 
 /**

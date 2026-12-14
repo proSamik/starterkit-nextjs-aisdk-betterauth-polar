@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
  */
 export default function ChatPage() {
   const router = useRouter();
-  const threads = useThreads();
+  const { threads, isLoading } = useThreads();
   const { createThread } = useChatStore();
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
@@ -25,7 +25,7 @@ export default function ChatPage() {
    */
   const handleNewChat = async () => {
     try {
-      const newThread = createThread();
+      const newThread = await createThread();
       router.push(`/app/chat/${newThread.id}`);
       toast.success("New chat created!");
     } catch (error) {
@@ -43,11 +43,11 @@ export default function ChatPage() {
 
   // Auto-create and navigate to first thread if no threads exist
   useEffect(() => {
-    if (threads.length === 0) {
+    if (!isLoading && threads.length === 0) {
       // Don't auto-create on first load, let user choose
       return;
     }
-  }, [threads.length]);
+  }, [threads, isLoading]);
 
   return (
     <div className="h-screen flex relative">
@@ -93,7 +93,12 @@ export default function ChatPage() {
           isSidebarOpen ? "lg:ml-80" : "ml-0",
         )}
       >
-        {threads.length === 0 ? (
+        {isLoading ? (
+          <div className="flex flex-col items-center justify-center py-12">
+            <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
+            <p className="mt-4 text-muted-foreground">Loading chats...</p>
+          </div>
+        ) : threads.length === 0 ? (
           // Welcome state for new users
           <div className="max-w-md text-center">
             <div className="mb-8">

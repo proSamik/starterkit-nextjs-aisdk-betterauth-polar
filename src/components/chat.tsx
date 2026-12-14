@@ -93,23 +93,33 @@ export default function Chat({
   onModelChange,
 }: ChatProps) {
   const [model, setModel] = useState<ModelId>(initialModel);
+  const [isLoadingThread, setIsLoadingThread] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const { getThread, updateThreadMessages, updateThread } = useChatStore();
 
   // Sync model with thread model when threadId or initialModel changes
   useEffect(() => {
-    if (threadId) {
-      const thread = getThread(threadId);
-      if (thread?.model && thread.model !== model) {
-        console.log(
-          `Chat component syncing model from thread: ${thread.model}`,
-        );
-        setModel(thread.model as ModelId);
+    const syncModel = async () => {
+      if (threadId) {
+        try {
+          const thread = await getThread(threadId);
+          if (thread?.model && thread.model !== model) {
+            console.log(
+              `Chat component syncing model from thread: ${thread.model}`,
+            );
+            setModel(thread.model as ModelId);
+          }
+        } catch (err) {
+          console.error('Error syncing model:', err);
+          setError('Failed to load thread model');
+        }
+      } else {
+        // For new chats without threadId, use the initialModel
+        setModel(initialModel);
       }
-    } else {
-      // For new chats without threadId, use the initialModel
-      setModel(initialModel);
-    }
+    };
+    syncModel();
   }, [threadId, initialModel, getThread, model]);
 
   // Handle model changes
@@ -124,49 +134,47 @@ export default function Chat({
 
   // Get initial messages from store if threadId exists
   const initialMessages = useMemo<UIMessage[]>(() => {
-    if (threadId) {
-      const thread = getThread(threadId);
-      if (thread?.messages) {
-        return thread.messages;
-      }
+    if (!threadId) {
+      // Default system message for new chats
+      return [
+        {
+          id: nanoid(),
+          role: "system",
+          content: "You are a helpful assistant. You have access to tools.",
+          parts: [
+            {
+              type: "text",
+              text: "You are a helpful assistant. You have access to tools.",
+            },
+          ],
+        },
+      ];
     }
-
-    // Default system message for new chats
-    return [
-      {
-        id: nanoid(),
-        role: "system",
-        content: "You are a helpful assistant. You have access to tools.",
-        parts: [
-          {
-            type: "text",
-            text: "You are a helpful assistant. You have access to tools.",
-          },
-        ],
-      },
-    ];
-  }, [threadId, getThread]);
+    return []; // Return empty array for existing threads, messages will be loaded by useEffect
+  }, [threadId]);
 
   const { messages, append, status, input, setInput, setMessages, reload } =
     useChat({
       api: "/api/chat",
-      id: threadId, // This enables persistence for the specific thread
+      id: threadId,
       initialMessages,
       experimental_throttle: 50,
-      onFinish: (message) => {
+      onFinish: async (message) => {
         console.log("Finished streaming message:", message);
         // Update the store with the new messages
         if (threadId) {
-          // Convert Message to UIMessage format
-          const uiMessage: UIMessage = {
-            ...message,
-            parts: message.parts || [{ type: "text", text: message.content }],
-          };
-          const updatedMessages = [...messages, uiMessage];
-          updateThreadMessages(threadId, updatedMessages);
-
-          // Title generation now happens immediately when user sends message
-          // No need to generate title here in the AI response callback
+          try {
+            // Convert Message to UIMessage format
+            const uiMessage: UIMessage = {
+              ...message,
+              parts: message.parts || [{ type: "text", text: message.content }],
+            };
+            const updatedMessages = [...messages, uiMessage];
+            await updateThreadMessages(threadId, updatedMessages);
+          } catch (err) {
+            console.error('Error updating thread messages:', err);
+            toast.error('Failed to save message');
+          }
         }
       },
       onError: (error) => {
@@ -178,11 +186,40 @@ export default function Chat({
       },
     });
 
+  // Load messages from store when component mounts or threadId changes
+  useEffect(() => {
+    const loadMessages = async () => {
+      if (threadId) {
+        try {
+          setIsLoadingThread(true);
+          const thread = await getThread(threadId);
+          if (thread?.messages) {
+            setMessages(thread.messages);
+          }
+        } catch (err) {
+          console.error('Error loading messages:', err);
+          setError('Failed to load messages');
+        } finally {
+          setIsLoadingThread(false);
+        }
+      }
+    };
+    loadMessages();
+  }, [threadId, getThread, setMessages]);
+
   // Sync messages with store when they change
   useEffect(() => {
-    if (threadId && messages.length > 0) {
-      updateThreadMessages(threadId, messages);
-    }
+    const syncMessages = async () => {
+      if (threadId && messages.length > 0) {
+        try {
+          await updateThreadMessages(threadId, messages);
+        } catch (err) {
+          console.error('Error syncing messages:', err);
+          toast.error('Failed to save messages');
+        }
+      }
+    };
+    syncMessages();
   }, [messages, threadId, updateThreadMessages]);
 
   const [uploadedFiles, setUploadedFiles] = useState<
@@ -385,7 +422,7 @@ export default function Chat({
 
     // Generate title from first user message immediately (don't wait for AI response)
     if (threadId && messageToStore.trim()) {
-      const thread = getThread(threadId);
+      const thread = await getThread(threadId);
       console.log("Checking if should generate title:", {
         threadExists: !!thread,
         currentTitle: thread?.title,
@@ -405,7 +442,7 @@ export default function Chat({
         );
         const generatedTitle = generateTitleFromMessage(messageToStore);
         console.log("Generated title immediately:", generatedTitle);
-        updateThread(threadId, { title: generatedTitle });
+        await updateThread(threadId, { title: generatedTitle });
       }
     }
 
@@ -538,7 +575,7 @@ export default function Chat({
 
     // Update store with edited messages
     if (threadId) {
-      updateThreadMessages(threadId, historyToEdit);
+      await updateThreadMessages(threadId, historyToEdit);
     }
 
     console.log(`Reloading with model: ${model}`);
@@ -630,153 +667,164 @@ export default function Chat({
   };
 
   return (
-    <Card
-      className="h-full flex flex-col bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60"
+    <div
+      className={cn(
+        "flex h-full flex-col overflow-hidden bg-background",
+        isDragging && "border-primary",
+      )}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <CardContent className="flex-grow overflow-y-auto p-4 space-y-4 scrollbar-thin scrollbar-thumb-muted scrollbar-track-transparent">
-        {/* Only show model selector if onModelChange is not provided (for standalone usage) */}
-        {!onModelChange && (
-          <div className="flex justify-end mb-4">
-            <ModelSelector value={model} onValueChange={handleModelChange} />
-          </div>
-        )}
-        <div className="flex-1 overflow-y-auto">
-          <ChatList
-            messages={messages}
-            onEditMessage={editMessage}
-            onDeleteMessage={deleteMessage}
-            onRegenerateResponse={regenerateLastResponse}
-            messageVersions={messageVersions}
-            onSwitchVersion={handleSwitchVersion}
-          />
-        </div>
-        <AnimatePresence>
-          {isDragging && (
-            <motion.div
-              className="fixed inset-0 pointer-events-none bg-background/90 z-50 flex items-center justify-center flex-col gap-2"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-            >
-              <div className="text-lg">Drag and drop files here</div>
-              <div className="text-sm text-muted-foreground">
-                (images and PDF files)
-              </div>
-            </motion.div>
+      <Card className="flex h-full flex-col overflow-hidden border-none">
+        <CardContent className="flex-1 space-y-4 overflow-auto p-4 pb-0 pt-6">
+          {/* Only show model selector if onModelChange is not provided (for standalone usage) */}
+          {!onModelChange && (
+            <div className="flex justify-end mb-4">
+              <ModelSelector value={model} onValueChange={handleModelChange} />
+            </div>
           )}
-        </AnimatePresence>
-      </CardContent>
-      <CardFooter className="p-4 border-t border-border/50 bg-gradient-to-t from-background to-background/95 shrink-0">
-        <div className="flex flex-col w-full gap-2">
-          <AnimatePresence>
-            {(uploadedFiles.length > 0 || uploadingFiles.length > 0) && (
-              <motion.div
-                className="w-full p-2 border border-border/50 rounded-lg bg-muted/30"
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 10 }}
+
+          {error && (
+            <div className="mb-4 rounded-md bg-destructive/10 p-4 text-destructive">
+              {error}
+              <Button
+                variant="link"
+                className="ml-2 h-auto p-0 text-destructive"
+                onClick={() => {
+                  setError(null);
+                  reload();
+                }}
               >
-                <FilePreviewGrid
-                  files={uploadedFiles}
-                  onRemoveFile={removeUploadedFile}
-                  uploadingFiles={uploadingFiles}
-                  onFileLoaded={(url: string) => handlePreviewLoad(url)}
+                Retry
+              </Button>
+            </div>
+          )}
+          
+          {isLoadingThread ? (
+            <div className="flex items-center justify-center py-8">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
+            </div>
+          ) : (
+            <ChatList
+              messages={messages}
+              onEditMessage={editMessage}
+              onDeleteMessage={deleteMessage}
+              onRegenerateResponse={regenerateLastResponse}
+              messageVersions={messageVersions}
+              onSwitchVersion={handleSwitchVersion}
+            />
+          )}
+        </CardContent>
+        <CardFooter className="p-4 border-t border-border/50 bg-gradient-to-t from-background to-background/95 shrink-0">
+          <div className="flex flex-col w-full gap-2">
+            <AnimatePresence>
+              {(uploadedFiles.length > 0 || uploadingFiles.length > 0) && (
+                <motion.div
+                  className="w-full p-2 border border-border/50 rounded-lg bg-muted/30"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 10 }}
+                >
+                  <FilePreviewGrid
+                    files={uploadedFiles}
+                    onRemoveFile={removeUploadedFile}
+                    uploadingFiles={uploadingFiles}
+                    onFileLoaded={(url: string) => handlePreviewLoad(url)}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void customHandleSubmit();
+              }}
+              className="flex items-end space-x-4 w-full"
+            >
+              {/* Hidden file input */}
+              <input
+                type="file"
+                multiple
+                accept="image/*,.pdf,application/pdf"
+                ref={fileInputRef}
+                className="hidden"
+                onChange={handleFileChange}
+              />
+
+              <motion.div
+                className="flex-1 relative"
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3 }}
+              >
+                <TiptapEditor
+                  value={input || ""}
+                  onChange={handleTiptapChange}
+                  onSubmit={() => void customHandleSubmit()}
+                  onPaste={handlePaste}
+                />
+                <div
+                  className={cn(
+                    "absolute inset-0 rounded-lg pointer-events-none transition-opacity duration-200",
+                    "bg-gradient-to-t from-background/10 to-transparent",
+                    isLoading ? "opacity-50" : "opacity-0",
+                  )}
                 />
               </motion.div>
-            )}
-          </AnimatePresence>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void customHandleSubmit();
-            }}
-            className="flex items-end space-x-4 w-full"
-          >
-            {/* Hidden file input */}
-            <input
-              type="file"
-              multiple
-              accept="image/*,.pdf,application/pdf"
-              ref={fileInputRef}
-              className="hidden"
-              onChange={handleFileChange}
-            />
 
-            <motion.div
-              className="flex-1 relative"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3 }}
-            >
-              <TiptapEditor
-                value={input || ""}
-                onChange={handleTiptapChange}
-                onSubmit={() => void customHandleSubmit()}
-                onPaste={handlePaste}
-              />
-              <div
-                className={cn(
-                  "absolute inset-0 rounded-lg pointer-events-none transition-opacity duration-200",
-                  "bg-gradient-to-t from-background/10 to-transparent",
-                  isLoading ? "opacity-50" : "opacity-0",
-                )}
-              />
-            </motion.div>
-
-            <div className="flex gap-2">
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                onClick={handleUploadClick}
-                className="rounded-full h-10 w-10"
-                disabled={isLoading}
-              >
-                <PaperclipIcon className="h-5 w-5" />
-              </Button>
-
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={isLoading ? "loading" : "ready"}
-                  initial={{ scale: 0.8, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.8, opacity: 0 }}
-                  transition={{ duration: 0.2 }}
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={handleUploadClick}
+                  className="rounded-full h-10 w-10"
+                  disabled={isLoading}
                 >
-                  <Button
-                    type="submit"
-                    size="icon"
-                    variant={isLoading ? "ghost" : "default"}
-                    className={cn(
-                      "rounded-full h-10 w-10 flex items-center justify-center transition-all duration-200",
-                      isLoading
-                        ? "bg-muted hover:bg-muted"
-                        : "shadow-lg hover:shadow-xl",
-                      !input.trim() &&
-                        uploadedFiles.length === 0 &&
-                        "opacity-50",
-                    )}
-                    disabled={
-                      isLoading ||
-                      (!input.trim() && uploadedFiles.length === 0) ||
-                      loadingPreviews.size > 0
-                    }
+                  <PaperclipIcon className="h-5 w-5" />
+                </Button>
+
+                <AnimatePresence mode="wait">
+                  <motion.div
+                    key={isLoading ? "loading" : "ready"}
+                    initial={{ scale: 0.8, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.8, opacity: 0 }}
+                    transition={{ duration: 0.2 }}
                   >
-                    {isLoading || loadingPreviews.size > 0 ? (
-                      <CircleIcon className="h-5 w-5 animate-pulse text-muted-foreground" />
-                    ) : (
-                      <ArrowUpCircle className="h-5 w-5 text-primary-foreground" />
-                    )}
-                  </Button>
-                </motion.div>
-              </AnimatePresence>
-            </div>
-          </form>
-        </div>
-      </CardFooter>
-    </Card>
+                    <Button
+                      type="submit"
+                      size="icon"
+                      variant={isLoading ? "ghost" : "default"}
+                      className={cn(
+                        "rounded-full h-10 w-10 flex items-center justify-center transition-all duration-200",
+                        isLoading
+                          ? "bg-muted hover:bg-muted"
+                          : "shadow-lg hover:shadow-xl",
+                        !input.trim() &&
+                          uploadedFiles.length === 0 &&
+                          "opacity-50",
+                      )}
+                      disabled={
+                        isLoading ||
+                        (!input.trim() && uploadedFiles.length === 0) ||
+                        loadingPreviews.size > 0
+                      }
+                    >
+                      {isLoading || loadingPreviews.size > 0 ? (
+                        <CircleIcon className="h-5 w-5 animate-pulse text-muted-foreground" />
+                      ) : (
+                        <ArrowUpCircle className="h-5 w-5 text-primary-foreground" />
+                      )}
+                    </Button>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
+            </form>
+          </div>
+        </CardFooter>
+      </Card>
+    </div>
   );
 }

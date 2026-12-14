@@ -36,7 +36,7 @@ interface ChatThreadListProps {
  */
 export function ChatThreadList({ className }: ChatThreadListProps) {
   const router = useRouter();
-  const threads = useThreads();
+  const { threads, isLoading } = useThreads();
   const { createThread, deleteThread, updateThread } = useChatStore();
   const [isCreating, setIsCreating] = useState(false);
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
@@ -50,8 +50,13 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
 
     setIsCreating(true);
     try {
-      const newThread = createThread();
-      router.push(`/app/chat/${newThread.id}`);
+      const thread = await createThread("New Chat", "gpt-4o");
+      if (!thread?.id) {
+        throw new Error("Thread creation failed - no ID returned");
+      }
+      // Wait a moment for the thread to be fully created
+      await new Promise(resolve => setTimeout(resolve, 100));
+      router.push(`/app/chat/${thread.id}`);
       toast.success("New chat created!");
     } catch (error) {
       console.error("Error creating thread:", error);
@@ -71,10 +76,10 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
   /**
    * Delete a thread with confirmation
    */
-  const handleDeleteThread = (threadId: string, threadTitle: string) => {
+  const handleDeleteThread = async (threadId: string, threadTitle: string) => {
     if (confirm(`Are you sure you want to delete "${threadTitle}"?`)) {
       try {
-        deleteThread(threadId);
+        await deleteThread(threadId);
         toast.success("Chat deleted");
       } catch (error) {
         console.error("Error deleting thread:", error);
@@ -94,10 +99,15 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
   /**
    * Save the edited title
    */
-  const handleSaveTitle = (threadId: string) => {
+  const handleSaveTitle = async (threadId: string) => {
     if (editingTitle.trim()) {
-      updateThread(threadId, { title: editingTitle.trim() });
-      toast.success("Title updated");
+      try {
+        await updateThread(threadId, { title: editingTitle.trim() });
+        toast.success("Title updated");
+      } catch (error) {
+        console.error("Error updating thread title:", error);
+        toast.error("Failed to update title");
+      }
     }
     setEditingThreadId(null);
     setEditingTitle("");
@@ -132,85 +142,66 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
   };
 
   /**
-   * Strip HTML tags manually as fallback
-   */
-  const stripHtml = (html: string): string => {
-    // Remove HTML tags
-    let text = html.replace(/<[^>]*>/g, "");
-    // Decode HTML entities
-    text = text.replace(/&nbsp;/g, " ");
-    text = text.replace(/&lt;/g, "<");
-    text = text.replace(/&gt;/g, ">");
-    text = text.replace(/&amp;/g, "&");
-    text = text.replace(/&quot;/g, '"');
-    text = text.replace(/&#39;/g, "'");
-    // Clean up whitespace
-    return text.replace(/\s+/g, " ").trim();
-  };
-
-  /**
    * Get thread preview (first user message) - properly handles message parts like chat-list.tsx
    */
   const getThreadPreview = (thread: ChatThread) => {
-    const firstUserMessage = thread.messages.find((m) => m.role === "user");
-    if (firstUserMessage) {
-      console.log("Full message object:", firstUserMessage);
-
-      let contentToProcess = "";
-
-      // Handle message parts like in chat-list.tsx
-      if (firstUserMessage.parts && firstUserMessage.parts.length > 0) {
-        // Find the first text part
-        const textPart = firstUserMessage.parts.find(
-          (part) => part.type === "text",
-        );
-        if (textPart && textPart.text) {
-          contentToProcess = textPart.text;
-          console.log("Using text from parts:", contentToProcess);
-        } else {
-          contentToProcess = firstUserMessage.content;
-          console.log("No text parts found, using content:", contentToProcess);
-        }
-      } else {
-        // No parts, use content directly
-        contentToProcess = firstUserMessage.content;
-        console.log("No parts, using content:", contentToProcess);
-      }
-
-      let plainText = "";
-
-      try {
-        // Try using html-to-text library first
-        plainText = htmlToText(contentToProcess, {
-          wordwrap: false,
-          selectors: [
-            { selector: "img", format: "skip" },
-            { selector: "a", options: { ignoreHref: true } },
-          ],
-        }).trim();
-
-        console.log("html-to-text result:", plainText);
-      } catch (error) {
-        console.error("html-to-text failed:", error);
-        // Fallback to manual HTML stripping
-        plainText = stripHtml(contentToProcess);
-        console.log("Manual HTML strip result:", plainText);
-      }
-
-      // If still empty or has HTML, try manual stripping
-      if (!plainText || plainText.includes("<") || plainText.includes(">")) {
-        plainText = stripHtml(contentToProcess);
-        console.log("Final fallback result:", plainText);
-      }
-
-      // Return truncated preview
-      const preview =
-        plainText.slice(0, 100) + (plainText.length > 100 ? "..." : "");
-
-      console.log("Final preview:", preview);
-      return preview;
+    if (!thread?.messages?.length) {
+      return "No messages yet";
     }
-    return "No messages yet";
+
+    const firstUserMessage = thread.messages.find((m) => m.role === "user");
+    if (!firstUserMessage) {
+      return "No messages yet";
+    }
+
+    let contentToProcess = "";
+
+    // Handle message parts like in chat-list.tsx
+    if (firstUserMessage.parts?.length > 0) {
+      // Find the first text part
+      const textPart = firstUserMessage.parts.find(
+        (part) => part.type === "text",
+      );
+      if (textPart?.text) {
+        contentToProcess = textPart.text;
+      } else {
+        contentToProcess = firstUserMessage.content || "";
+      }
+    } else {
+      // No parts, use content directly
+      contentToProcess = firstUserMessage.content || "";
+    }
+
+    if (!contentToProcess) {
+      return "Empty message";
+    }
+
+    let plainText = "";
+
+    try {
+      // Try using html-to-text library first
+      plainText = htmlToText(contentToProcess, {
+        wordwrap: false,
+        selectors: [
+          { selector: "img", format: "skip" },
+          { selector: "a", options: { ignoreHref: true } },
+        ],
+      }).trim();
+    } catch (error) {
+      // Fallback to manual HTML stripping
+      plainText =contentToProcess;
+    }
+
+    // If still empty or has HTML, try manual stripping
+    if (!plainText || plainText.includes("<") || plainText.includes(">")) {
+      plainText = contentToProcess;
+    }
+
+    // Return truncated preview
+    const preview =
+      plainText.slice(0, 100) + (plainText.length > 100 ? "..." : "");
+
+    return preview || "Empty message";
   };
 
   return (
@@ -233,7 +224,12 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
 
       {/* Thread list */}
       <div className="flex-1 overflow-y-auto p-4 space-y-2">
-        {threads.length === 0 ? (
+        {isLoading ? (
+          <div className="flex flex-col items-center justify-center py-12">
+            <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent"></div>
+            <p className="mt-4 text-muted-foreground">Loading chats...</p>
+          </div>
+        ) : threads.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <MessageSquare className="h-12 w-12 text-muted-foreground mb-4" />
             <h3 className="text-lg font-medium mb-2">No chats yet</h3>
@@ -249,7 +245,10 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
           threads.map((thread) => (
             <Card
               key={thread.id}
-              className="cursor-pointer hover:bg-muted/50 transition-colors"
+              className={cn(
+                "transition-colors hover:bg-muted/50 cursor-pointer",
+                editingThreadId === thread.id && "ring-2 ring-primary",
+              )}
               onClick={() => handleSelectThread(thread.id)}
             >
               <CardContent className="p-4">
@@ -336,7 +335,7 @@ export function ChatThreadList({ className }: ChatThreadListProps) {
                       <span>•</span>
                       <span>
                         {
-                          thread.messages.filter((m) => m.role !== "system")
+                          (thread.messages || []).filter((m) => m.role !== "system")
                             .length
                         }{" "}
                         messages

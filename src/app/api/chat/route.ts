@@ -97,6 +97,7 @@ export async function POST(req: NextRequest) {
         calculate: calculatorTool,
         generateChart: chartGeneratorTool,
       },
+      maxSteps: 5,
     });
 
     return result.toDataStreamResponse({

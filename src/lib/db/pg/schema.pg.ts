@@ -7,6 +7,7 @@ import {
   json,
   uuid,
   boolean,
+  jsonb,
 } from "drizzle-orm/pg-core";
 
 export const UserSchema = pgTable("user", {
@@ -18,6 +19,28 @@ export const UserSchema = pgTable("user", {
   password: text("password"),
   image: text("image"),
   preferences: json("preferences").default({}).$type<UserPreferences>(),
+  createdAt: timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+// Chat thread schema
+export const ChatThreadSchema = pgTable("chat_thread", {
+  id: uuid("id").primaryKey().notNull().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => UserSchema.id, { onDelete: "cascade" }),
+  title: text("title").notNull().default("New Chat"),
+  model: text("model").notNull().default("gpt-4o"),
+  createdAt: timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+  updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+// Chat message schema
+export const ChatMessageSchema = pgTable("chat_message", {
+  id: uuid("id").primaryKey().notNull().defaultRandom(),
+  threadId: uuid("thread_id").notNull().references(() => ChatThreadSchema.id, { onDelete: "cascade" }),
+  role: text("role").notNull(), // system, user, assistant
+  content: text("content").notNull(),
+  parts: jsonb("parts").notNull(), // Store message parts as JSON
+  experimental_attachments: jsonb("experimental_attachments"), // Store attachments as JSON
   createdAt: timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt: timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP`),
 });
